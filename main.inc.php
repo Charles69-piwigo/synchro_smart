@@ -10,6 +10,17 @@ Author: Charles69
 //============= VERSIONS ============================================
 /*
 
+version 1.3b - 09/12/2026
+  Noms et chemins trop longs pour la base (ex. piwigo_images.path en
+  varchar(255)) : au lieu d'arreter la synchro sur une erreur SQL "Data too
+  long" au mass_inserts, l'element est ecarte et signale dans le rapport
+  (longueur / maximum), le reste de l'album est synchronise. La limite est lue
+  dans le schema reel (SHOW COLUMNS), donc respecte une colonne elargie a la
+  main. Controles : dir (albums), file et path (photos) ; le titre (name),
+  simple valeur derivee, est tronque plutot que bloquant.
+  Un repertoire ecarte (nom invalide ou trop long) ecarte aussi ses
+  sous-repertoires, qui etaient sinon crees comme albums de premier niveau.
+
 version 1.3a - 13/09/2026
   Filtres SmartAlbums : plus d'analyse ni de faux signalement "a revoir"
   quand le plugin SmartAlbums n'est pas actif (sa table peut survivre a une

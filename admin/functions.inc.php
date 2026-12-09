@@ -627,6 +627,68 @@ function syncsmart_find_invalid_chars($name)
   return $invalid;
 }
 
+// Longueur maximale (en caracteres) d'une colonne char/varchar, lue dans le
+// schema reel de la base plutot que supposee a 255 : un admin peut avoir
+// elargi piwigo_images.path a la main. 0 = pas de limite connue (text...).
+// Sans ce controle, une valeur trop longue fait echouer tout le mass_inserts
+// ("Data too long for column", MySQL en mode strict) et arrete la synchro.
+function syncsmart_column_max_length($table, $column)
+{
+  static $cache = array();
+
+  $key = $table . '.' . $column;
+  if (!isset($cache[$key]))
+  {
+    $cache[$key] = 0;
+    $query = '
+SHOW COLUMNS FROM `' . $table . '` LIKE \'' . pwg_db_real_escape_string($column) . '\'
+;';
+    $row = pwg_db_fetch_assoc(pwg_query($query));
+    if (!empty($row['Type']) && preg_match('/^(?:var)?char\((\d+)\)/i', $row['Type'], $matches))
+    {
+      $cache[$key] = (int) $matches[1];
+    }
+  }
+
+  return $cache[$key];
+}
+
+// varchar(N) en utf8/utf8mb4 compte des caracteres, pas des octets
+function syncsmart_strlen($value)
+{
+  return function_exists('mb_strlen') ? mb_strlen($value, 'UTF-8') : strlen($value);
+}
+
+// Controle une liste colonne => valeur (valeurs NON echappees) ; renvoie null
+// si tout tient, sinon le premier depassement : array(column, length, max)
+function syncsmart_find_too_long($table, $values)
+{
+  foreach ($values as $column => $value)
+  {
+    $max = syncsmart_column_max_length($table, $column);
+    $length = syncsmart_strlen($value);
+    if ($max > 0 && $length > $max)
+    {
+      return array('column' => $column, 'length' => $length, 'max' => $max);
+    }
+  }
+
+  return null;
+}
+
+// Tronque une valeur derivee (titre tire du nom de fichier/dossier) a la
+// taille de sa colonne, plutot que d'ecarter l'element pour un simple titre
+function syncsmart_fit_column($table, $column, $value)
+{
+  $max = syncsmart_column_max_length($table, $column);
+  if ($max > 0 && syncsmart_strlen($value) > $max)
+  {
+    $value = function_exists('mb_substr') ? mb_substr($value, 0, $max, 'UTF-8') : substr($value, 0, $max);
+  }
+
+  return $value;
+}
+
 // -----------------------------------------------------------------------
 // Phase 1 : creation des albums manquants, un album source a la fois
 // (cat_id === 0 = racine du site ./galleries, cf. syncsmart_get_site_root_dir :
@@ -721,21 +783,45 @@ SELECT id_uppercat, MAX(`rank`) + 1 AS next_rank
   // supprimee a un autre repertoire — cf. l'en-tete de syncsmart_hwm_nextval()
   $next_id = syncsmart_hwm_nextval(CATEGORIES_TABLE);
   $inserts = array();
+  // repertoires ecartes (nom invalide ou trop long) : leurs sous-repertoires
+  // sont ecartes avec eux. Sinon, faute de parent en base, ils seraient crees
+  // comme albums de premier niveau (comportement de la synchro native), puis
+  // supprimes a la synchro suivante (leur chemin recalcule n'existe pas).
+  // get_fs_directories() liste toujours un parent avant ses enfants.
+  $rejected_dirs = array();
 
   foreach (array_diff($fs_fulldirs, array_keys($db_fulldirs)) as $fulldir)
   {
+    foreach ($rejected_dirs as $rejected_dir)
+    {
+      if (strpos($fulldir, $rejected_dir . '/') === 0)
+      {
+        continue 2;
+      }
+    }
+
     $dir = basename($fulldir);
     if (!preg_match($conf['sync_chars_regex'], $dir))
     {
       $result['errors']++;
       $result['error_details'][] = array('path' => $fulldir, 'type' => 'invalid_chars', 'chars' => implode(' ', syncsmart_find_invalid_chars($dir)));
+      $rejected_dirs[] = $fulldir;
+      continue;
+    }
+
+    $too_long = syncsmart_find_too_long(CATEGORIES_TABLE, array('dir' => $dir));
+    if ($too_long !== null)
+    {
+      $result['errors']++;
+      $result['error_details'][] = array('path' => $fulldir, 'type' => 'name_too_long', 'length' => $too_long['length'], 'max' => $too_long['max']);
+      $rejected_dirs[] = $fulldir;
       continue;
     }
 
     $insert = array(
       'id' => $next_id++,
       'dir' => $dir,
-      'name' => str_replace('_', ' ', $dir),
+      'name' => syncsmart_fit_column(CATEGORIES_TABLE, 'name', str_replace('_', ' ', $dir)),
       'site_id' => $site_id,
       'commentable' => boolean_to_string($conf['newcat_default_commentable']),
       'status' => $conf['newcat_default_status'],
@@ -927,10 +1013,26 @@ SELECT id, path
       continue;
     }
 
+    // controle sur les valeurs non echappees ; 'file' d'abord : un nom de
+    // fichier trop long rend forcement le chemin trop long aussi, et c'est
+    // lui qu'il faut raccourcir
+    $too_long = syncsmart_find_too_long(IMAGES_TABLE, array('file' => $filename, 'path' => $path));
+    if ($too_long !== null)
+    {
+      $result['errors']++;
+      $result['error_details'][] = array(
+        'path' => $path,
+        'type' => ($too_long['column'] === 'file') ? 'name_too_long' : 'path_too_long',
+        'length' => $too_long['length'],
+        'max' => $too_long['max'],
+      );
+      continue;
+    }
+
     $insert = array(
       'id' => $next_element_id++,
       'file' => pwg_db_real_escape_string($filename),
-      'name' => pwg_db_real_escape_string(get_name_from_file($filename)),
+      'name' => pwg_db_real_escape_string(syncsmart_fit_column(IMAGES_TABLE, 'name', get_name_from_file($filename))),
       'date_available' => CURRENT_DATE,
       'path' => pwg_db_real_escape_string($path),
       'representative_ext' => $fs[$path]['representative_ext'],

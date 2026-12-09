@@ -188,6 +188,8 @@
     errorTypeLabels: {
       invalid_chars: '{'caractère(s) interdit(s) :'|@translate|escape:'javascript'}',
       missing_dir: '{'répertoire introuvable ou inaccessible'|@translate|escape:'javascript'}',
+      name_too_long: '{'nom trop long pour la base Piwigo (%1$d caractères, maximum %2$d), à raccourcir'|@translate|escape:'javascript'}',
+      path_too_long: '{'chemin trop long pour la base Piwigo (%1$d caractères, maximum %2$d), à raccourcir'|@translate|escape:'javascript'}',
       metadata_failed: '{'échec de lecture des méta-données'|@translate|escape:'javascript'}'
     },
     tagRecycleWarning: '{'Attention : %d identifiant(s) de tag libéré(s) seront réutilisés par Piwigo au prochain nouveau mot-clé ; ne purgez pas les tags orphelins sans revérifier vos filtres SmartAlbums.'|@translate|escape:'javascript'}',
@@ -422,6 +424,9 @@
       var reason = L.errorTypeLabels[d.type] || d.type;
       if (d.type === 'invalid_chars' && d.chars) {
         reason += ' ' + escapeHtml(d.chars).split(' ').map(function(c) { return '"' + c + '"'; }).join(', ');
+      }
+      if (d.type === 'name_too_long' || d.type === 'path_too_long') {
+        reason = reason.replace('%1$d', Number(d.length || 0)).replace('%2$d', Number(d.max || 0));
       }
       return '<li>' + escapeHtml(d.path) + ' — <span class="sf-error-reason">' + reason + '</span></li>';
     }).join('');
